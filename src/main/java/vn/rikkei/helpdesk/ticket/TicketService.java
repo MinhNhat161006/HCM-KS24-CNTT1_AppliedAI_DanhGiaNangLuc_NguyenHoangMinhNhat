@@ -1,6 +1,9 @@
 package vn.rikkei.helpdesk.ticket;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -24,6 +27,12 @@ public class TicketService {
             "IN_PROGRESS", List.of("RESOLVED"),
             "RESOLVED", List.of("CLOSED", "IN_PROGRESS"),
             "CLOSED", List.of());
+
+    static final Map<String, Integer> SLA_HOURS = Map.of(
+            "URGENT", 4,
+            "HIGH", 24,
+            "MEDIUM", 72,
+            "LOW", 168);
 
     private final TicketRepository ticketRepository;
 
@@ -83,6 +92,45 @@ public class TicketService {
         }
         t.setAssignee(assignee.trim().toLowerCase(Locale.ROOT));
         return TicketResponse.from(t);
+    }
+
+    @Transactional(readOnly = true)
+    public List<SlaBreachResponse> slaBreaches() {
+        LocalDateTime now = LocalDateTime.now();
+        return ticketRepository.findByStatusIn(List.of("OPEN", "IN_PROGRESS")).stream()
+                .map(t -> {
+                    int slaHours = SLA_HOURS.get(t.getPriority());
+                    long hoursOpen = Duration.between(t.getCreatedAt(), now).toHours();
+                    return new SlaBreachResponse(t.getId(), t.getSubject(), t.getPriority(),
+                            t.getStatus(), t.getCreatedAt(), hoursOpen, slaHours);
+                })
+                .filter(r -> r.hoursOpen() > r.slaHours())
+                .sorted(Comparator.comparingLong((SlaBreachResponse r) -> r.hoursOpen() - r.slaHours())
+                        .reversed()
+                        .thenComparingLong(SlaBreachResponse::id))
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public TicketStatsResponse stats() {
+        Map<String, Long> byStatus = new LinkedHashMap<>();
+        byStatus.put("OPEN", 0L);
+        byStatus.put("IN_PROGRESS", 0L);
+        byStatus.put("RESOLVED", 0L);
+        byStatus.put("CLOSED", 0L);
+
+        Map<String, Long> byPriority = new LinkedHashMap<>();
+        byPriority.put("LOW", 0L);
+        byPriority.put("MEDIUM", 0L);
+        byPriority.put("HIGH", 0L);
+        byPriority.put("URGENT", 0L);
+
+        List<Ticket> tickets = ticketRepository.findAll();
+        for (Ticket t : tickets) {
+            byStatus.merge(t.getStatus(), 1L, Long::sum);
+            byPriority.merge(t.getPriority(), 1L, Long::sum);
+        }
+        return new TicketStatsResponse(tickets.size(), byStatus, byPriority);
     }
 
     Ticket tim(Long id) {
